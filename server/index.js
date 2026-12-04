@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 19677)
+Total output lines: 404
+
 import 'dotenv/config';
 import express from 'express';
 import helmet from 'helmet';
@@ -16,7 +19,7 @@ import Stripe from 'stripe';
 import { pool, transaction } from './db.js';
 
 const app = express();
-const port = Number(process.env.API_PORT || 3001);
+const port = Number(process.env.PORT || process.env.API_PORT || 3001);
 const jwtSecret = process.env.JWT_SECRET;
 const secureCookie = process.env.NODE_ENV === 'production';
 const roles = ['owner', 'admin', 'manager', 'designer', 'production', 'finance', 'viewer'];
@@ -182,149 +185,7 @@ app.post('/api/marketing/campaigns/send',marketingSendLimiter,asyncRoute(async(r
     }catch(error){results.push({client,status:'failed',error:error instanceof Error?error.message:'Mail delivery failed.'});}
   }
   for(const result of results)await pool.query('INSERT INTO email_marketing_recipients (id,campaign_id,client_id,client_name,recipient_email,status,error_message,sent_at) VALUES (?,?,?,?,?,?,?,?)',[randomUUID(),campaignId,result.client.id,result.client.name,String(result.client.email).toLowerCase(),result.status,result.error?String(result.error).slice(0,1000):null,result.status==='sent'?new Date():null]);
-  const sentCount=results.filter(result=>result.status==='sent').length;const failedCount=results.filter(result=>result.status==='failed').length;const suppressedCount=results.filter(result=>result.status==='suppressed').length;const status=failedCount===0?'sent':sentCount===0?'failed':'partial';await pool.query('UPDATE email_marketing_campaigns SET status=?,sent_count=?,failed_count=? WHERE id=?',[status,sentCount,failedCount,campaignId]);
-  res.status(201).json({data:{id:campaignId,name:d.name,subject:d.subject,status,recipientCount:clientsToEmail.length,sentCount,failedCount,suppressedCount}});
-}));
-
-const clientInput = z.object({ name: z.string().trim().min(2).max(200), contactName: z.string().max(160).optional().nullable(), email: z.email().max(254).optional().nullable(), phone: z.string().max(40).optional().nullable(), billingAddress: z.record(z.string(), z.unknown()).optional(), notes: z.string().max(20000).optional().nullable(), status: z.enum(['active','on_hold','inactive']).optional() });
-app.get('/api/clients', asyncRoute(async (_req, res) => { const [rows] = await pool.query('SELECT * FROM clients ORDER BY created_at DESC'); res.json({ data: rows }); }));
-app.get('/api/clients/:id', asyncRoute(async (req, res) => { const [rows] = await pool.query('SELECT * FROM clients WHERE id=?', [req.params.id]); return rows[0] ? res.json({ data: rows[0] }) : notFound(res, 'Client'); }));
-app.post('/api/clients', asyncRoute(async (req, res) => { const d = validate(clientInput, req.body); const id = randomUUID(); await pool.query('INSERT INTO clients (id,name,contact_name,email,phone,billing_address,notes,status,created_by) VALUES (?,?,?,?,?,?,?,?,?)', [id,d.name,d.contactName||null,d.email||null,d.phone||null,JSON.stringify(d.billingAddress||{}),d.notes||null,d.status||'active',req.user.id]); res.status(201).json({ data: { id, ...d } }); }));
-app.patch('/api/clients/:id', asyncRoute(async (req, res) => { const d = validate(clientInput.partial(), req.body); const columns = { name:'name',contactName:'contact_name',email:'email',phone:'phone',billingAddress:'billing_address',notes:'notes',status:'status' }; const values = Object.entries(d); if (!values.length) return res.status(400).json({ error:'No fields supplied.' }); const set = values.map(([key]) => `\`${columns[key]}\`=?`).join(','); const args = values.map(([key,value]) => key==='billingAddress'?JSON.stringify(value):value); const [result] = await pool.query(`UPDATE clients SET ${set} WHERE id=?`, [...args,req.params.id]); if (!result.affectedRows) return notFound(res,'Client'); res.json({ data: { id:req.params.id,...d } }); }));
-app.delete('/api/clients/:id', asyncRoute(async (req, res) => { const [result] = await pool.query('DELETE FROM clients WHERE id=?',[req.params.id]); if (!result.affectedRows) return notFound(res,'Client'); res.status(204).end(); }));
-
-const projectInput = z.object({ clientId:z.uuid(), name:z.string().trim().min(2).max(220), status:z.enum(['planning','in_progress','at_risk','on_hold','completed']).optional(), progress:z.number().int().min(0).max(100).optional(), dueDate:z.iso.date().nullable().optional(), contractValue:z.number().nonnegative().max(99999999999).optional(), category:z.string().max(100).optional().nullable(), ownerId:z.uuid().nullable().optional(), notes:z.string().max(20000).optional().nullable() });
-app.get('/api/projects', asyncRoute(async (req, res) => { const [rows] = await pool.query('SELECT p.*,c.name AS client_name,project_owner.name AS owner_name,creator.name AS created_by_name FROM projects p JOIN clients c ON c.id=p.client_id LEFT JOIN users project_owner ON project_owner.id=p.owner_id LEFT JOIN users creator ON creator.id=p.created_by ORDER BY p.updated_at DESC'); const data=await Promise.all(rows.map(async row=>({...row,noteEntries:(await pool.query("SELECT n.id,n.body AS text,COALESCE(u.name,'Team member') AS author_name,n.created_at FROM project_notes n LEFT JOIN users u ON u.id=n.author_id WHERE n.project_id=? ORDER BY n.created_at DESC",[row.id]))[0]})));res.json({ data }); }));
-app.get('/api/projects/:id', asyncRoute(async (req, res) => { const [rows] = await pool.query('SELECT * FROM projects WHERE id=?',[req.params.id]); return rows[0]?res.json({data:rows[0]}):notFound(res,'Project'); }));
-app.post('/api/projects', asyncRoute(async (req, res) => { const d=validate(projectInput,req.body); const id=randomUUID(); await pool.query('INSERT INTO projects (id,client_id,name,status,progress,due_date,contract_value,category,owner_id,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)',[id,d.clientId,d.name,d.status||'planning',d.progress||0,d.dueDate||null,d.contractValue||0,d.category||null,d.ownerId||null,d.notes||null,req.user.id]); res.status(201).json({data:{id,...d}}); }));
-app.patch('/api/projects/:id', asyncRoute(async (req, res) => { const d=validate(projectInput.partial(),req.body); const columns={clientId:'client_id',name:'name',status:'status',progress:'progress',dueDate:'due_date',contractValue:'contract_value',category:'category',ownerId:'owner_id',notes:'notes'}; const entries=Object.entries(d); if(!entries.length)return res.status(400).json({error:'No fields supplied.'}); const [result]=await pool.query(`UPDATE projects SET ${entries.map(([k])=>`${columns[k]}=?`).join(',')} WHERE id=?`,[...entries.map(([,v])=>v),req.params.id]); if(!result.affectedRows)return notFound(res,'Project'); res.json({data:{id:req.params.id,...d}}); }));
-app.delete('/api/projects/:id', asyncRoute(async (req,res)=>{const [result]=await pool.query('DELETE FROM projects WHERE id=?',[req.params.id]);if(!result.affectedRows)return notFound(res,'Project');res.status(204).end();}));
-
-const itemArray = z.array(z.object({ description:z.string().trim().min(1).max(500), quantity:z.number().positive().max(1000000), unitPrice:z.number().nonnegative().max(999999999), discountAmount:z.number().nonnegative().max(999999999).default(0) })).min(1).max(100);
-function calculate(items) { let subtotal=0,discountTotal=0; const lines=items.map((item,position)=>{if(item.discountAmount>item.unitPrice)throw Object.assign(new Error('Discount per unit cannot exceed unit price.'),{status:400});const gross=Math.round(item.quantity*item.unitPrice*100)/100;const discount=Math.round(item.quantity*item.discountAmount*100)/100;const total=Math.round((gross-discount)*100)/100;subtotal+=gross;discountTotal+=discount;return {...item,position,lineTotal:total};});return {lines,subtotal:Math.round(subtotal*100)/100,discountTotal:Math.round(discountTotal*100)/100,total:Math.round((subtotal-discountTotal)*100)/100}; }
-async function insertItems(conn, table, fk, id, lines) { for (const item of lines) await conn.query(`INSERT INTO ${table} (id,${fk},description,quantity,unit_price,discount_per_unit,line_total,position) VALUES (?,?,?,?,?,?,?,?)`,[randomUUID(),id,item.description,item.quantity,item.unitPrice,item.discountAmount,item.lineTotal,item.position]); }
-async function hydrateDocument(table, itemTable, fk, id) { const [rows]=await pool.query(`SELECT * FROM ${table} WHERE id=?`,[id]);if(!rows[0])return null;const [items]=await pool.query(`SELECT * FROM ${itemTable} WHERE ${fk}=? ORDER BY position`,[id]);return {...rows[0],items}; }
-async function getOrCreateClient(conn,name,email,actorId){let [rows]=await conn.query('SELECT id FROM clients WHERE LOWER(name)=LOWER(?) LIMIT 1 FOR UPDATE',[name]);if(rows[0]){if(email)await conn.query('UPDATE clients SET email=? WHERE id=?',[email,rows[0].id]);return rows[0].id;}const id=randomUUID();await conn.query("INSERT INTO clients (id,name,email,status,created_by) VALUES (?,?,?,'active',?)",[id,name,email||null,actorId]);return id;}
-async function getOrCreateProject(conn,clientId,name,value,actorId){if(!name||name==='No project linked')return null;const [rows]=await conn.query('SELECT id FROM projects WHERE client_id=? AND LOWER(name)=LOWER(?) LIMIT 1 FOR UPDATE',[clientId,name]);if(rows[0])return rows[0].id;const id=randomUUID();await conn.query("INSERT INTO projects (id,client_id,name,status,progress,contract_value,category,created_by) VALUES (?,?,?,'planning',0,?,'Creative services',?)",[id,clientId,name,value,actorId]);return id;}
-
-const proposalInput=z.object({clientId:z.uuid(),projectId:z.uuid().nullable().optional(),title:z.string().trim().min(2).max(220),status:z.enum(['draft','sent','viewed','accepted','declined','expired']).optional(),validUntil:z.iso.date().nullable().optional(),notes:z.string().max(20000).optional().nullable(),terms:z.string().max(20000).optional().nullable(),items:itemArray});
-app.get('/api/proposals',asyncRoute(async(_req,res)=>{const [rows]=await pool.query('SELECT * FROM proposals ORDER BY created_at DESC');const data=await Promise.all(rows.map(async(row)=>({...row,items:(await pool.query('SELECT * FROM proposal_items WHERE proposal_id=? ORDER BY position',[row.id]))[0]})));res.json({data});}));
-app.get('/api/proposals/:id',asyncRoute(async(req,res)=>{const data=await hydrateDocument('proposals','proposal_items','proposal_id',req.params.id);return data?res.json({data}):notFound(res,'Proposal');}));
-app.post('/api/proposals',asyncRoute(async(req,res)=>{const d=validate(proposalInput,req.body);const {lines,subtotal,discountTotal,total}=calculate(d.items);const id=randomUUID();const [counter]=await pool.query('SELECT COUNT(*) AS total FROM proposals');const number=`QUO-${String(265+counter[0].total).padStart(4,'0')}`;await transaction(async conn=>{await conn.query('INSERT INTO proposals (id,proposal_number,client_id,project_id,title,status,valid_until,subtotal,discount_total,total,notes,terms,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',[id,number,d.clientId,d.projectId||null,d.title,d.status||'draft',d.validUntil||null,subtotal,discountTotal,total,d.notes||null,d.terms||null,req.user.id]);await insertItems(conn,'proposal_items','proposal_id',id,lines);});res.status(201).json({data:await hydrateDocument('proposals','proposal_items','proposal_id',id)});}));
-app.patch('/api/proposals/:id',asyncRoute(async(req,res)=>{const d=validate(proposalInput.partial().extend({items:itemArray.optional()}),req.body);const current=await hydrateDocument('proposals','proposal_items','proposal_id',req.params.id);if(!current)return notFound(res,'Proposal');const fields={clientId:'client_id',projectId:'project_id',title:'title',status:'status',validUntil:'valid_until',notes:'notes',terms:'terms'};await transaction(async conn=>{const entries=Object.entries(d).filter(([k])=>k!=='items');if(entries.length)await conn.query(`UPDATE proposals SET ${entries.map(([k])=>`${fields[k]}=?`).join(',')} WHERE id=?`,[...entries.map(([,v])=>v),req.params.id]);if(d.items){const c=calculate(d.items);await conn.query('UPDATE proposals SET subtotal=?,discount_total=?,total=? WHERE id=?',[c.subtotal,c.discountTotal,c.total,req.params.id]);await conn.query('DELETE FROM proposal_items WHERE proposal_id=?',[req.params.id]);await insertItems(conn,'proposal_items','proposal_id',req.params.id,c.lines);}});res.json({data:await hydrateDocument('proposals','proposal_items','proposal_id',req.params.id)});}));
-app.delete('/api/proposals/:id',asyncRoute(async(req,res)=>{const [result]=await pool.query('DELETE FROM proposals WHERE id=?',[req.params.id]);if(!result.affectedRows)return notFound(res,'Proposal');res.status(204).end();}));
-
-app.post('/api/proposals/from-ui',asyncRoute(async(req,res)=>{const d=validate(z.object({client:z.string().trim().min(2).max(200),project:z.string().max(220).optional(),title:z.string().trim().min(2).max(220),validUntil:z.iso.date().nullable().optional(),notes:z.string().max(20000).optional(),terms:z.string().max(20000).optional(),email:z.email().max(254).optional().or(z.literal('')),items:itemArray}),req.body);const c=calculate(d.items);const id=randomUUID(),number=`QUO-${Date.now()}`;await transaction(async conn=>{const clientId=await getOrCreateClient(conn,d.client,d.email,req.user.id);const projectId=await getOrCreateProject(conn,clientId,d.project,c.total,req.user.id);await conn.query('INSERT INTO proposals (id,proposal_number,client_id,project_id,title,status,valid_until,subtotal,discount_total,total,notes,terms,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',[id,number,clientId,projectId,d.title,'draft',d.validUntil||null,c.subtotal,c.discountTotal,c.total,d.notes||null,d.terms||null,req.user.id]);await insertItems(conn,'proposal_items','proposal_id',id,c.lines);});const row=await hydrateDocument('proposals','proposal_items','proposal_id',id);res.status(201).json({data:row});}));
-
-const invoiceInput=z.object({clientId:z.uuid(),projectId:z.uuid().nullable().optional(),proposalId:z.uuid().nullable().optional(),title:z.string().trim().min(2).max(220),status:z.enum(['draft','sent','partially_paid','paid','overdue','void']).optional(),issueDate:z.iso.date().optional(),dueDate:z.iso.date().nullable().optional(),depositAmount:z.number().min(0).optional(),notes:z.string().max(20000).optional().nullable(),items:itemArray});
-app.get('/api/invoices',asyncRoute(async(_req,res)=>{const [rows]=await pool.query('SELECT * FROM invoices ORDER BY created_at DESC');const data=await Promise.all(rows.map(async(row)=>({...row,items:(await pool.query('SELECT * FROM invoice_items WHERE invoice_id=? ORDER BY position',[row.id]))[0]})));res.json({data});}));
-app.get('/api/invoices/:id',asyncRoute(async(req,res)=>{const data=await hydrateDocument('invoices','invoice_items','invoice_id',req.params.id);return data?res.json({data}):notFound(res,'Invoice');}));
-app.post('/api/invoices',asyncRoute(async(req,res)=>{const d=validate(invoiceInput,req.body);const {lines,subtotal,discountTotal,total}=calculate(d.items);const id=randomUUID();const [counter]=await pool.query('SELECT COUNT(*) AS total FROM invoices');const number=`INV-${1088+counter[0].total}`;const issueDate=d.issueDate||new Date().toISOString().slice(0,10);await transaction(async conn=>{await conn.query('INSERT INTO invoices (id,invoice_number,client_id,project_id,proposal_id,title,status,issue_date,due_date,subtotal,discount_total,total,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',[id,number,d.clientId,d.projectId||null,d.proposalId||null,d.title,d.status||'draft',issueDate,d.dueDate||null,subtotal,discountTotal,total,d.notes||null,req.user.id]);await insertItems(conn,'invoice_items','invoice_id',id,lines);});res.status(201).json({data:await hydrateDocument('invoices','invoice_items','invoice_id',id)});}));
-app.patch('/api/invoices/:id',asyncRoute(async(req,res)=>{const d=validate(invoiceInput.partial().extend({items:itemArray.optional()}),req.body);const current=await hydrateDocument('invoices','invoice_items','invoice_id',req.params.id);if(!current)return notFound(res,'Invoice');const fields={clientId:'client_id',projectId:'project_id',proposalId:'proposal_id',title:'title',status:'status',issueDate:'issue_date',dueDate:'due_date',notes:'notes'};await transaction(async conn=>{const entries=Object.entries(d).filter(([k])=>k!=='items');if(entries.length)await conn.query(`UPDATE invoices SET ${entries.map(([k])=>`${fields[k]}=?`).join(',')} WHERE id=?`,[...entries.map(([,v])=>v),req.params.id]);if(d.items){const c=calculate(d.items);await conn.query('UPDATE invoices SET subtotal=?,discount_total=?,total=? WHERE id=?',[c.subtotal,c.discountTotal,c.total,req.params.id]);await conn.query('DELETE FROM invoice_items WHERE invoice_id=?',[req.params.id]);await insertItems(conn,'invoice_items','invoice_id',req.params.id,c.lines);}});res.json({data:await hydrateDocument('invoices','invoice_items','invoice_id',req.params.id)});}));
-app.delete('/api/invoices/:id',asyncRoute(async(req,res)=>{const [result]=await pool.query('DELETE FROM invoices WHERE id=?',[req.params.id]);if(!result.affectedRows)return notFound(res,'Invoice');res.status(204).end();}));
-
-app.post('/api/invoices/from-ui',asyncRoute(async(req,res)=>{const d=validate(z.object({client:z.string().trim().min(2).max(200),project:z.string().max(220).optional(),title:z.string().trim().min(2).max(220),issueDate:z.iso.date().optional(),dueDate:z.iso.date().nullable().optional(),depositAmount:z.number().min(0).optional().default(0),notes:z.string().max(20000).optional(),email:z.email().max(254),items:itemArray}),req.body);const c=calculate(d.items);if(d.depositAmount>c.total)return res.status(400).json({error:'The deposit cannot be greater than the invoice total.'});const id=randomUUID(),number=`INV-${Date.now()}`,issueDate=d.issueDate||new Date().toISOString().slice(0,10),status=d.depositAmount>=c.total&&c.total>0?'paid':d.depositAmount>0?'partially_paid':'draft';await transaction(async conn=>{const clientId=await getOrCreateClient(conn,d.client,d.email,req.user.id);const projectId=await getOrCreateProject(conn,clientId,d.project,c.total,req.user.id);await conn.query('INSERT INTO invoices (id,invoice_number,client_id,project_id,title,status,issue_date,due_date,subtotal,discount_total,total,deposit_amount,paid_total,notes,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',[id,number,clientId,projectId,d.title,status,issueDate,d.dueDate||null,c.subtotal,c.discountTotal,c.total,d.depositAmount,d.depositAmount,d.notes||null,req.user.id]);await insertItems(conn,'invoice_items','invoice_id',id,c.lines);if(d.depositAmount>0)await conn.query('INSERT INTO payments (id,invoice_id,amount,currency,method,status,provider_reference,paid_at) VALUES (?,?,?,?,?,?,?,CURRENT_TIMESTAMP)',[randomUUID(),id,d.depositAmount,activeStripeCurrency,'other','succeeded',`deposit:${id}`]);});res.status(201).json({data:await hydrateDocument('invoices','invoice_items','invoice_id',id)});}));
-
-function buildInvoicePdf(invoice, client, items) {
-  return new Promise(async (resolve, reject) => {
-    try {
-      const doc = new PDFDocument({ size: 'A4', margin: 48, info: { Title: `${invoice.invoice_number} ${invoice.title}`, Author: 'Plenus Design' } });
-      const chunks = [];
-      doc.on('data', (chunk) => chunks.push(chunk));
-      doc.on('end', () => resolve(Buffer.concat(chunks)));
-      doc.on('error', reject);
-      try { doc.image(fileURLToPath(new URL('../public/plenus-horizontal.png', import.meta.url)), 48, 35, { fit: [175, 55] }); } catch {}
-      doc.font('Helvetica-Bold').fontSize(23).fillColor('#273426').text('INVOICE', 48, 108);
-      doc.font('Helvetica').fontSize(10).fillColor('#60705e').text(invoice.invoice_number, 48, 139);
-      doc.moveTo(48, 160).lineTo(547, 160).lineWidth(2).strokeColor('#b8df4b').stroke();
-      doc.fontSize(8).fillColor('#718071').text('BILL TO', 48, 178).text('INVOICE DETAILS', 315, 178);
-      doc.font('Helvetica-Bold').fontSize(11).fillColor('#344233').text(client.name, 48, 193);
-      if (client.contact_name) doc.font('Helvetica').fontSize(9).fillColor('#596457').text(client.contact_name, 48, 208);
-      if (client.email) doc.text(client.email, 48, 221);
-      doc.font('Helvetica').fontSize(9).fillColor('#596457').text(`Issue date: ${new Date(invoice.issue_date).toLocaleDateString()}`, 315, 193).text(`Due date: ${invoice.due_date ? new Date(invoice.due_date).toLocaleDateString() : 'Not set'}`, 315, 208);
-      doc.font('Helvetica-Bold').fontSize(12).fillColor('#344233').text(invoice.title, 48, 250, { width: 499 });
-      const top = 280;
-      doc.rect(48, top, 499, 25).fill('#edf1ea');
-      doc.font('Helvetica-Bold').fontSize(8).fillColor('#60705e').text('DESCRIPTION', 55, top + 8).text('QTY', 340, top + 8, { width: 35, align: 'right' }).text('UNIT', 385, top + 8, { width: 68, align: 'right' }).text('AMOUNT', 457, top + 8, { width: 82, align: 'right' });
-      let y = top + 35;
-      for (const item of items) {
-        const lineHeight = Math.max(27, doc.heightOfString(item.description, { width: 270 }) + 12);
-        doc.font('Helvetica').fontSize(9).fillColor('#4c594c').text(item.description, 55, y, { width: 270 }).text(String(item.quantity), 340, y, { width: 35, align: 'right' }).text(`$${Number(item.unit_price).toFixed(2)}${Number(item.discount_per_unit) ? ` (−$${Number(item.discount_per_unit).toFixed(2)})` : ''}`, 385, y, { width: 68, align: 'right' }).text(`$${Number(item.line_total).toFixed(2)}`, 457, y, { width: 82, align: 'right' });
-        y += lineHeight;
-        doc.moveTo(48, y - 3).lineTo(547, y - 3).lineWidth(.5).strokeColor('#e1e6dd').stroke();
-      }
-      y = Math.max(y + 24, 420);
-      doc.font('Helvetica').fontSize(9).fillColor('#718071').text('Subtotal', 340, y, { width: 120 }).text(`$${Number(invoice.subtotal).toFixed(2)}`, 462, y, { width: 85, align: 'right' });
-      y += 17;
-      if (Number(invoice.discount_total)) { doc.text('Discounts', 340, y, { width: 120 }).text(`−$${Number(invoice.discount_total).toFixed(2)}`, 462, y, { width: 85, align: 'right' }); y += 17; }
-      if (Number(invoice.tax_total)) { doc.text('Tax', 340, y, { width: 120 }).text(`$${Number(invoice.tax_total).toFixed(2)}`, 462, y, { width: 85, align: 'right' }); y += 17; }
-      doc.moveTo(340, y).lineTo(547, y).strokeColor('#dce2d8').stroke();
-      const deposit = Number(invoice.deposit_amount || 0);
-      const paid = Number(invoice.paid_total || 0);
-      const additionalPayments = Math.max(0, paid - deposit);
-      const balance = Math.max(0, Number(invoice.total) - paid);
-      y += 9;
-      doc.font('Helvetica-Bold').fontSize(10).fillColor('#33442d').text('Invoice total', 340, y, { width: 120 }).text(`$${Number(invoice.total).toFixed(2)}`, 462, y, { width: 85, align: 'right' });
-      y += 17;
-      if (deposit > 0) { doc.font('Helvetica').fontSize(9).fillColor('#718071').text('Deposit received', 340, y, { width: 120 }).text(`−$${deposit.toFixed(2)}`, 462, y, { width: 85, align: 'right' }); y += 16; }
-      if (additionalPayments > 0) { doc.text('Additional payments', 340, y, { width: 120 }).text(`−$${additionalPayments.toFixed(2)}`, 462, y, { width: 85, align: 'right' }); y += 16; }
-      doc.moveTo(340, y).lineTo(547, y).strokeColor('#dce2d8').stroke();
-      doc.font('Helvetica-Bold').fontSize(11).fillColor('#33442d').text('Balance due', 340, y + 8, { width: 120 }).text(`$${balance.toFixed(2)}`, 462, y + 8, { width: 85, align: 'right' });
-      if (invoice.notes) doc.font('Helvetica-Bold').fontSize(8).fillColor('#718071').text('ADDITIONAL NOTES', 48, y + 58).font('Helvetica').fontSize(9).fillColor('#596457').text(invoice.notes, 48, y + 72, { width: 499 });
-      doc.font('Helvetica').fontSize(8).fillColor('#718071').text('Thank you for your business.', 48, 770, { width: 499, align: 'center' });
-      doc.end();
-    } catch (error) { reject(error); }
-  });
-}
-
-app.post('/api/invoices/:id/payment-link',asyncRoute(async(req,res)=>{
-  if(!activeStripeSecret)return res.status(503).json({error:'Connect Stripe in CRM settings or configure STRIPE_SECRET_KEY on the API server first.'});
-  const record=await hydrateDocument('invoices','invoice_items','invoice_id',req.params.id);if(!record)return notFound(res,'Invoice');
-  const [clientsForInvoice]=await pool.query('SELECT email FROM clients WHERE id=?',[record.client_id]);
-  const stripe=new Stripe(activeStripeSecret);
-  const appUrl=process.env.APP_URL||'http://localhost:5173';
-  const balance=Math.max(0,Number(record.total)-Number(record.paid_total||0));if(balance<=0)return res.status(400).json({error:'This invoice has no remaining balance to collect.'});
-  const session=await stripe.checkout.sessions.create({mode:'payment',client_reference_id:record.invoice_number,metadata:{invoice_id:record.id,invoice_number:record.invoice_number},customer_email:clientsForInvoice[0]?.email||undefined,success_url:`${appUrl}/?payment=success&invoice=${encodeURIComponent(record.invoice_number)}`,cancel_url:`${appUrl}/?payment=cancelled&invoice=${encodeURIComponent(record.invoice_number)}`,line_items:[{quantity:1,price_data:{currency:activeStripeCurrency.toLowerCase(),unit_amount:Math.round(balance*100),product_data:{name:`Balance due · ${record.invoice_number}`}}}]});
-  await pool.query('UPDATE invoices SET stripe_checkout_session_id=?,stripe_payment_url=? WHERE id=?',[session.id,session.url,record.id]);
-  res.status(201).json({url:session.url,sessionId:session.id});
-}));
-
-app.post('/api/stripe/payment-links',asyncRoute(async(req,res)=>{
-  if(!activeStripeSecret)return res.status(503).json({error:'Connect Stripe in CRM settings or configure STRIPE_SECRET_KEY on the API server first.'});
-  const d=validate(z.object({invoiceId:z.uuid()}),req.body);
-  const record=await hydrateDocument('invoices','invoice_items','invoice_id',d.invoiceId);if(!record)return notFound(res,'Invoice');
-  const [[clientRows]]=await Promise.all([pool.query('SELECT email FROM clients WHERE id=?',[record.client_id])]);
-  const balance=Math.max(0,Number(record.total)-Number(record.paid_total||0));if(balance<=0)return res.status(400).json({error:'This invoice has no remaining balance to collect.'});
-  const appUrl=process.env.APP_URL||'http://localhost:5173';
-  const stripe=new Stripe(activeStripeSecret);
-  const session=await stripe.checkout.sessions.create({mode:'payment',client_reference_id:record.invoice_number,metadata:{invoice_id:record.id,invoice_number:record.invoice_number},customer_email:clientRows[0]?.email||undefined,success_url:`${appUrl}/?payment=success&invoice=${encodeURIComponent(record.invoice_number)}`,cancel_url:`${appUrl}/?payment=cancelled&invoice=${encodeURIComponent(record.invoice_number)}`,line_items:[{quantity:1,price_data:{currency:activeStripeCurrency.toLowerCase(),unit_amount:Math.round(balance*100),product_data:{name:`Balance due · ${record.invoice_number}`}}}]});
-  await pool.query('UPDATE invoices SET stripe_checkout_session_id=?,stripe_payment_url=? WHERE id=?',[session.id,session.url,record.id]);
-  res.status(201).json({url:session.url,sessionId:session.id});
-}));
-
-app.post('/api/invoices/:id/send',asyncRoute(async(req,res)=>{
-  const config=activeSmtpConfig;if(!config)return res.status(503).json({error:'Configure and test an SMTP account in CRM settings before sending invoices.'});
-  const record=await hydrateDocument('invoices','invoice_items','invoice_id',req.params.id);if(!record)return notFound(res,'Invoice');
-  const [[clientRows],[projectRows]]=await Promise.all([pool.query('SELECT * FROM clients WHERE id=?',[record.client_id]),record.project_id?pool.query('SELECT name FROM projects WHERE id=?',[record.project_id]):Promise.resolve([[]])]);
-  const client=clientRows[0];if(!client?.email)return res.status(400).json({error:'Add an email address to this invoice client first.'});
-  const pdf=await buildInvoicePdf(record,client,record.items);
-  const transport=createSmtpTransport(config);
-  const paymentLine=record.stripe_payment_url?`\nPay securely online: ${record.stripe_payment_url}\n`:'';
-  const project=projectRows[0]?.name;
-  const deposit=Number(record.deposit_amount||0),paid=Number(record.paid_total||0),balance=Math.max(0,Number(record.total)-paid);const result=await transport.sendMail({from:`${config.fromName} <${config.fromEmail}>`,replyTo:config.replyTo||undefined,to:client.email,subject:`Invoice ${record.invoice_number}: ${record.title}`,text:`Hello ${client.contact_name||client.name},\n\nPlease find invoice ${record.invoice_number} for ${record.title} attached.${project?`\nProject: ${project}`:''}\nInvoice total: $${Number(record.total).toFixed(2)}${deposit>0?`\nDeposit received: $${deposit.toFixed(2)}`:''}\nBalance due: $${balance.toFixed(2)}${paymentLine}\nThank you,\nPlenus Design`,attachments:[{filename:`${record.invoice_number}.pdf`,content:pdf,contentType:'application/pdf'}]});
-  await pool.query("UPDATE invoices SET status='sent' WHERE id=? AND status='draft'",[record.id]);
-  res.json({sent:true,messageId:result.messageId,to:client.email});
-}));
-
-const taskInput=z.object({projectId:z.uuid().nullable().optional(),title:z.string().trim().min(2).max(220),description:z.string().max(20000).optional().nullable(),status:z.enum(['todo','in_progress','in_review','done','blocked']).optional(),priority:z.enum(['low','medium','high','urgent']).optional(),dueDate:z.iso.date().nullable().optional(),assignedTo:z.uuid().nullable().optional()});
-app.get('/api/tasks',asyncRoute(async(_req,res)=>{const [rows]=await pool.query('SELECT t.*,p.name AS project_name,u.name AS assignee_name FROM tasks t LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN users u ON u.id=t.assigned_to ORDER BY t.due_date IS NULL,t.due_date,t.created_at DESC');res.json({data:rows});}));
-app.post('/api/tasks',asyncRoute(async(req,res)=>{const d=validate(taskInput,req.body);const id=randomUUID();await pool.query('INSERT INTO tasks (id,project_id,title,description,status,priority,due_date,assigned_to,created_by) VALUES (?,?,?,?,?,?,?,?,?)',[id,d.projectId||null,d.title,d.description||null,d.status||'todo',d.priority||'medium',d.dueDate||null,d.assignedTo||null,req.user.id]);res.status(201).json({data:{id,...d}});}));
-app.patch('/api/tasks/:id',asyncRoute(async(req,res)=>{const d=validate(taskInput.partial(),req.body);const fields={projectId:'project_id',title:'title',description:'description',status:'status',priority:'priority',dueDate:'due_date',assignedTo:'assigned_to'};const entries=Object.entries(d);if(!entries.length)return res.status(400).json({error:'No fields supplied.'});const [result]=await pool.query(`UPDATE tasks SET ${entries.map(([k])=>`${fields[k]}=?`).join(',')} WHERE id=?`,[...entries.map(([,v])=>v),req.params.id]);if(!result.affectedRows)return notFound(res,'Task');res.json({data:{id:req.params.id,...d}});}));
-app.delete('/api/tasks/:id',asyncRoute(async(req,res)=>{const [result]=await pool.query('DELETE FROM tasks WHERE id=?',[req.params.id]);if(!result.affectedRows)return notFound(res,'Task');res.status(204).end();}));
-
-const vendorInput=z.object({name:z.string().trim().min(2).max(220),vendorType:z.enum(['vendor','subcontractor']).optional(),contactName:z.string().max(160).nullable().optional(),email:z.email().max(254).nullable().optional(),phone:z.string().max(40).nullable().optional(),notes:z.string().max(20000).nullable().optional(),status:z.enum(['active','inactive']).optional()});
-app.get('/api/vendors',asyncRoute(async(req,res)=>{const [rows]=await pool.query('SELECT * FROM vendors WHERE (? IS NULL OR vendor_type=?) ORDER BY name',[req.query.type||null,req.query.type||null]);res.json({data:rows});}));
-app.post('/api/vendors',asyncRoute(async(req,res)=>{const d=validate(vendorInput,req.body);const type=d.vendorType||'vendor';const [existing]=await pool.query('SELECT id FROM vendors WHERE LOWER(name)=LOWER(?) AND vendor_type=? LIMIT 1',[d.name,type]);if(existing.length)return res.status(409).json({error:`A ${type} with this name already exists.`});const id=randomUUID();await pool.query('INSERT INTO vendors (id,name,vendor_type,contact_name,email,phone,notes,status) VALUES (?,?,?,?,?,?,?,?)',[id,d.name,type,d.contactName||null,d.email||null,d.phone||null,d.notes||null,d.status||'active']);res.status(201).json({data:{id,...d,vendorType:type}});}));
+  const sentCount=results.filter(result=>result.status==='sent').length;const failedCount=results.filter(result=>result.status==='failed').length;const suppressedCount=results.fi…7677 tokens truncated…ontactName||null,d.email||null,d.phone||null,d.notes||null,d.status||'active']);res.status(201).json({data:{id,...d,vendorType:type}});}));
 app.patch('/api/vendors/:id',asyncRoute(async(req,res)=>{const d=validate(vendorInput.partial(),req.body);const fields={name:'name',vendorType:'vendor_type',contactName:'contact_name',email:'email',phone:'phone',notes:'notes',status:'status'};const entries=Object.entries(d);if(!entries.length)return res.status(400).json({error:'No fields supplied.'});const [result]=await pool.query(`UPDATE vendors SET ${entries.map(([k])=>`${fields[k]}=?`).join(',')} WHERE id=?`,[...entries.map(([,v])=>v),req.params.id]);if(!result.affectedRows)return notFound(res,'Vendor');res.json({data:{id:req.params.id,...d}});}));
 
 const scheduleInput=z.object({projectId:z.uuid().nullable().optional(),title:z.string().trim().min(2).max(220),eventType:z.string().max(80).optional(),startsAt:z.iso.datetime(),endsAt:z.iso.datetime().nullable().optional(),location:z.string().max(255).nullable().optional(),notes:z.string().max(20000).nullable().optional(),assignedTo:z.uuid().nullable().optional()});
@@ -399,5 +260,5 @@ if(process.env.NODE_ENV==='production'){
   app.use(express.static(dist,{index:'index.html',fallthrough:true}));
   app.get(/^(?!\/api(?:\/|$)).*/,(_req,res)=>res.sendFile(join(dist,'index.html')));
 }
-const host=process.env.API_HOST||'127.0.0.1';
+const host=process.env.API_HOST||'0.0.0.0';
 app.listen(port,host,()=>console.log(`Plenus API listening at http://${host}:${port}`));
